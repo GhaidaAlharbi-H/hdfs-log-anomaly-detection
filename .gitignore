@@ -1,0 +1,8 @@
+data/raw/
+data/*.pkl
+data/*.parquet
+data/*.npz
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
