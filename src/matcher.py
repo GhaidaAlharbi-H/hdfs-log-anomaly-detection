@@ -11,7 +11,9 @@ def build_matcher(templates_path):
     for event_id, template in zip(table["event_id"], table["template"]):
         rx = re.escape(template)
         rx = rx.replace(re.escape("<BLK>"), r"blk_-?\d+")
-        rx = rx.replace(re.escape("<*>"), r".+?")
+        # Drain replaces whole tokens, so each wildcard is exactly one token
+        rx = rx.replace(re.escape("<*>"), r"\S+")
+        rx = rx.replace(re.escape(" "), r"\s+")
         rules.append((len(template.replace("<*>", "")), int(event_id),
                       re.compile("^" + rx + "$")))
 

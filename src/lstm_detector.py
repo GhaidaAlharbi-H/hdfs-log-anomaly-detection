@@ -57,6 +57,7 @@ def window_ranks(model, X, y, unk, batch_size=4096):
         for i in range(0, len(X), batch_size):
             xb, yb = X[i:i + batch_size], y[i:i + batch_size]
             scores = model(xb)
+            scores[:, unk] = float("-inf")  # unknown is never a valid prediction
             true_score = scores.gather(1, yb.unsqueeze(1))
             rank = (scores > true_score).sum(dim=1)
             rank[yb == unk] = scores.shape[1]
@@ -68,6 +69,11 @@ def window_ranks(model, X, y, unk, batch_size=4096):
 def block_misses(ranks, block_pos, n_blocks, g):
     return np.bincount(block_pos, weights=(ranks >= g).astype(np.float64),
                        minlength=n_blocks).astype(int)
+
+
+def block_has_unknown(y, block_pos, n_blocks, unk):
+    unknown = (np.asarray(y) == unk).astype(np.float64)
+    return np.bincount(block_pos, weights=unknown, minlength=n_blocks) > 0
 
 
 def make_index_to_text(event_to_index, unk, pad, templates=None):
@@ -94,6 +100,7 @@ def explain_block(model, sequence, event_to_index, unk, pad, window, g,
     model.eval()
     with torch.no_grad():
         scores = model(torch.tensor(X, dtype=torch.long))
+        scores[:, unk] = float("-inf")
 
     details = []
     for i, actual in enumerate(y):
@@ -119,7 +126,13 @@ def load_lstm(models_dir):
 
 
 def score_block(model, config, event_to_index, sequence):
+    """Returns (misses, verdict). Blocks with an unknown event are always
+    flagged, the same rule used by the count-based models."""
+    if len(sequence) == 0:
+        return 0, 0
+
     X, y, _ = build_windows([sequence], event_to_index, config["unk"],
                             config["window"], config["pad"])
     misses = int((window_ranks(model, X, y, config["unk"]) >= config["g"]).sum())
-    return misses, int(misses >= config["k"])
+    has_unknown = bool((y == config["unk"]).any())
+    return misses, int(misses >= config["k"] or has_unknown)
