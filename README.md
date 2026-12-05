@@ -120,14 +120,6 @@ The raw dataset is about 1.5 GB and is not stored in this repository.
 - Drain3 merged a normal event ("PacketResponder ... terminating") and a failure event ("... Interrupted") into one template.
 - The app runs locally on uploaded files; it does not read live log streams and has no user accounts.
 
-## Team
-
-| Member | Contribution |
-| --- | --- |
-| [Name] | Log parsing, EDA and data split |
-| [Name] | Feature engineering, Isolation Forest and Autoencoder |
-| Ghaida Alharbi | LSTM model, Streamlit app and repository |
-| [Name] | Model evaluation and deployment |
 
 ## References
 
