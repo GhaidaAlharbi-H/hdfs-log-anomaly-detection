@@ -199,7 +199,7 @@ def mask(line):
     return IP_RE.sub(r"\1.x.x", line)
 
 
-def summary_html(results, show_labels):
+def summary_html(results):
     total = len(results)
     counts = results["severity"].value_counts()
     colours = {"High": "var(--high)", "Medium": "var(--med)", "Low": "var(--low)", "Clear": "var(--tile)"}
@@ -218,14 +218,6 @@ def summary_html(results, show_labels):
                   f"LSTM: {int(results['lstm_flag'].sum())}. "
                   f"Blocks with unknown events: {int(results['unknown'].sum())}.")
 
-    label_line = ""
-    if show_labels and results["label"].notna().any():
-        known = results[results["label"].notna()]
-        correct = int((alerts["label"] == 1).sum())
-        missed = int(((known["label"] == 1) & (known["votes"] == 0)).sum())
-        label_line = (f"<div class='modelcounts'>Against dataset labels: {correct} of {len(alerts)} alerts "
-                      f"are real anomalies, {missed} anomalies were not flagged.</div>")
-
     return f"""
     <div class="panel summary">
       <div class="total">{total}<span>blocks analysed, {len(alerts)} alerts</span></div>
@@ -233,7 +225,6 @@ def summary_html(results, show_labels):
         <div class="sevbar">{bar}</div>
         <div class="sevlegend">{legend}</div>
         <div class="modelcounts">{model_line}</div>
-        {label_line}
       </div>
     </div>"""
 
@@ -264,7 +255,8 @@ def detail_html(row, sequence, cfg, vocab, templates, lstm):
 
     if order_breaks:
         noun = "event" if len(order_breaks) == 1 else "events"
-        reasons.append(f"{len(order_breaks)} {noun} came in an order the LSTM did not expect")
+        reasons.append(f"{len(order_breaks)} {noun} came in an order the LSTM did not expect "
+                       f"<span class='num'>(misses {row['misses']}, threshold {cfg['k']})</span>")
     if not reasons:
         reasons.append("No model flagged this block.")
     reasons_html = "".join(f"<li>{r}</li>" for r in reasons)
@@ -288,11 +280,29 @@ def detail_html(row, sequence, cfg, vocab, templates, lstm):
         )
         breaks = f'<h3 class="sub">Where the order broke</h3><div class="breaks">{items}</div>'
 
+    agreement_note = (
+        '<p class="note">Unknown events trigger all three flags by rule; '
+        'this is not independent model agreement.</p>'
+        if row["unknown"] else ""
+    )
+    actions = []
+    if row["unknown"]:
+        actions.append("Review unrecognised log events and verify their source.")
+    if row["iso_flag"] or row["ae_flag"]:
+        actions.append("Compare event counts with normal HDFS blocks and review related logs.")
+    if row["lstm_flag"]:
+        actions.append("Review the event sequence and investigate unexpected ordering.")
+    actions.append("Check related system activity before confirming an anomaly.")
+    action_html = "".join(f"<li>{html.escape(action)}</li>" for action in actions)
+
     return f"""
     <div class="detail-head"><span class="blockid">{row['block_id']}</span>
       <span class="tag {row['severity']}">{row['severity']}</span>
       <span class="note">{row['events']} events</span></div>
+    <p class="note">Model agreement: {row['votes']}/3</p>
     <div class="models">{chips}</div>
+    {agreement_note}
+    <h3 class="sub">Why was this block flagged?</h3>
     <ul class="reasons">{reasons_html}</ul>
     <h3 class="sub">Event sequence</h3>
     <div class="strip-wrap"><div class="strip">{''.join(tiles)}</div>
@@ -300,7 +310,9 @@ def detail_html(row, sequence, cfg, vocab, templates, lstm):
       <span><i style="background:var(--high)"></i>Unexpected order</span>
       <span><i style="background:repeating-linear-gradient(135deg,var(--high) 0 3px,#fff 3px 6px)"></i>Unknown event</span></div>
     </div>
-    {breaks}"""
+    {breaks}
+    <h3 class="sub">Recommended Action</h3>
+    <ul class="reasons">{action_html}</ul>"""
 
 
 vocab, templates, rules, count_models, lstm, cfg, dataset_labels = load_resources()
@@ -317,23 +329,11 @@ with st.sidebar:
     if source == "Upload a file":
         uploaded = st.file_uploader("HDFS log file", type=["log", "txt"])
     run = st.button("Analyse log", type="primary", width="stretch")
-    show_labels = st.toggle("Show dataset labels", value=True,
-                            help="Compares alerts with the labels in the HDFS dataset. Not available in real use.")
 
-    with st.expander("Model settings"):
-        st.markdown(
-            f"**Isolation Forest**: threshold {iso_threshold:.4g}  \n"
-            f"**Autoencoder**: bottleneck {count_models[4]['bottleneck_size']}, threshold {ae_threshold:.4g}  \n"
-            f"**LSTM**: window {cfg['window']}, top-{cfg['g']} predictions, flag at {cfg['k']} miss(es)  \n"
-            "Blocks with an event never seen in normal training are flagged by all three models."
-        )
-    st.markdown("<p class='note'>Alerts are recommendations. The app takes no action on the system.</p>",
-                unsafe_allow_html=True)
 
 st.markdown("""
 <div class="app-head">
-  <div><h1>HDFS log triage</h1>
-  <p>Finds storage blocks whose log activity departs from normal behaviour and explains why.</p></div>
+  <div><h1>HDFS log triage</h1></div>
   <div class="status">Isolation Forest, Autoencoder and LSTM loaded</div>
 </div>""", unsafe_allow_html=True)
 
@@ -351,12 +351,6 @@ if run:
     st.session_state.decisions = {}
 
 if "log_text" not in st.session_state:
-    st.markdown("""
-    <div class="panel empty">
-      <b>Choose a log to analyse.</b> Pick the demo log or upload a raw HDFS log in the sidebar,
-      then select <b>Analyse log</b>. Each block is scored by three models, and blocks flagged by more
-      models get a higher severity.
-    </div>""", unsafe_allow_html=True)
     st.stop()
 
 results, blocks, raw_lines = analyse(st.session_state.log_text)
@@ -365,7 +359,7 @@ if results is None:
     st.error("No HDFS block IDs were found. Upload a raw HDFS log, where lines contain IDs like blk_123.")
     st.stop()
 
-st.markdown(summary_html(results, show_labels), unsafe_allow_html=True)
+st.markdown(summary_html(results), unsafe_allow_html=True)
 st.write("")
 
 alerts = results[results["votes"] > 0].sort_values(["votes", "misses"], ascending=False).reset_index(drop=True)
@@ -379,7 +373,7 @@ left, right = st.columns([6, 6], gap="large")
 
 with left:
     st.markdown("#### Alerts")
-    level = st.segmented_control("Severity", ["High and Medium", "High", "Medium", "Low", "All"],
+    level = st.segmented_control("Alert Priority", ["High and Medium", "High", "Medium", "Low", "All"],
                                  default="High and Medium", label_visibility="collapsed")
     if level in (None, "All"):
         shown = alerts
@@ -388,27 +382,26 @@ with left:
     else:
         shown = alerts[alerts["severity"] == level]
 
-    st.markdown("<p class='note'>Low alerts are flagged by one model only. "
-                "High and Medium alerts are flagged by two or more.</p>", unsafe_allow_html=True)
+
 
     if shown.empty:
-        st.markdown("<p class='empty'>No alerts at this severity in this log.</p>", unsafe_allow_html=True)
+        st.markdown("<p class='empty'>No alerts at this priority in this log.</p>", unsafe_allow_html=True)
         st.stop()
 
     flagged_by = [", ".join(name for name, on in zip(["IF", "AE", "LSTM"], flags) if on)
                   for flags in zip(shown["iso_flag"], shown["ae_flag"], shown["lstm_flag"])]
     table = pd.DataFrame({
-        "Severity": shown["severity"],
+        "Alert Priority": shown["severity"],
         "Block": shown["block_id"],
         "Flagged by": flagged_by,
         "Analyst": [st.session_state.decisions.get(b, "") for b in shown["block_id"]],
     })
 
     colours = {"High": "#B42318", "Medium": "#9A5B00", "Low": "#2F6690"}
-    styled = table.style.map(lambda v: f"color:{colours.get(v, '')};font-weight:600", subset=["Severity"])
+    styled = table.style.map(lambda v: f"color:{colours.get(v, '')};font-weight:600", subset=["Alert Priority"])
 
     column_config = {
-        "Severity": st.column_config.TextColumn(width=72),
+        "Alert Priority": st.column_config.TextColumn(width=72),
         "Block": st.column_config.TextColumn(width=185),
         "Flagged by": st.column_config.TextColumn(width=100),
         "Analyst": st.column_config.TextColumn(width=85),
@@ -424,9 +417,6 @@ with right:
         sequence = blocks[chosen["block_id"]]
         st.markdown(detail_html(chosen, sequence, cfg, vocab, templates, lstm), unsafe_allow_html=True)
 
-        if show_labels and pd.notna(chosen["label"]):
-            truth = "Anomaly" if chosen["label"] == 1 else "Normal"
-            st.markdown(f"<p class='note'>Dataset label: <b>{truth}</b></p>", unsafe_allow_html=True)
 
         st.markdown("<h3 class='sub'>Log lines</h3>", unsafe_allow_html=True)
         lines = "\n".join(html.escape(mask(l)) for l in raw_lines.get(chosen["block_id"], []))
@@ -435,7 +425,7 @@ with right:
 
         b1, b2 = st.columns(2)
         block_id = chosen["block_id"]
-        if b1.button("Confirm incident", key=f"confirm_{block_id}", width="stretch"):
+        if b1.button("Confirm anomaly", key=f"confirm_{block_id}", width="stretch"):
             st.session_state.decisions[block_id] = "Confirmed"
             st.rerun()
         if b2.button("Mark as false alarm", key=f"dismiss_{block_id}", width="stretch"):
